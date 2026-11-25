@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { DynamicBorder, type ExtensionAPI, type ExtensionContext, type ToolCallEvent } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext, type ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { Container, Text } from "@earendil-works/pi-tui";
 
 const HOME = process.env.USERPROFILE || process.env.HOME || ".";
@@ -85,8 +85,9 @@ export function detectProtectedOperation(event: ToolCallEvent, cwd: string): Ope
 }
 
 type Approval = "once" | "session" | "deny";
+type AuditApproval = Approval | "session-allowed";
 
-function audit(operation: Operation, tool: string, approval: Approval | "session-allowed"): void {
+function audit(operation: Operation, tool: string, approval: AuditApproval): void {
 	try {
 		mkdirSync(dirname(AUDIT_FILE), { recursive: true });
 		appendFileSync(AUDIT_FILE, `${JSON.stringify({ timestamp: new Date().toISOString(), operation: operation.id, tool, approval, approved: approval !== "deny" })}\n`, "utf8");
@@ -97,23 +98,44 @@ async function confirmOperation(ctx: ExtensionContext, operation: Operation, too
 	const preview = operation.display.length > PREVIEW_LIMIT ? `${operation.display.slice(0, PREVIEW_LIMIT)}\n… ${operation.display.length - PREVIEW_LIMIT} characters omitted.` : operation.display;
 	return ctx.ui.custom<Approval>((tui, theme, _kb, done) => {
 		let viewDetails = false;
-		let selected = 1;
+		let selected = operation.severity === "danger" ? 3 : 1;
 		let page = 0;
 		const container = new Container();
 		const content = new Text("", 1, 0);
-		container.addChild(new DynamicBorder((s) => theme.fg("accent", s)));
 		container.addChild(content);
-		container.addChild(new DynamicBorder((s) => theme.fg("accent", s)));
 		const redraw = () => {
 			if (viewDetails) {
 				const lines = operation.display.split("\n");
 				const totalPages = Math.max(1, Math.ceil(lines.length / DETAIL_PAGE_SIZE));
 				page = Math.max(0, Math.min(page, totalPages - 1));
-				content.setText([theme.fg("accent", theme.bold("Protected operation — full command")), "", ...lines.slice(page * DETAIL_PAGE_SIZE, (page + 1) * DETAIL_PAGE_SIZE), "", theme.fg("dim", `Page ${page + 1}/${totalPages}  |  ↑/↓ scroll  |  ←/→/Esc return`)].join("\n"));
+				content.setText([
+					theme.fg("accent", theme.bold("Protected operation — full command")),
+					"",
+					...lines.slice(page * DETAIL_PAGE_SIZE, (page + 1) * DETAIL_PAGE_SIZE),
+					"",
+					theme.fg("dim", `Page ${page + 1}/${totalPages}  |  ↑/↓ scroll  |  ←/→/Esc return`),
+				].join("\n"));
 				return;
 			}
+			const isDanger = operation.severity === "danger";
 			const choices = ["View full command", "Allow once", `Always allow ${operation.id} this session`, "Deny"];
-			content.setText([theme.fg(operation.severity === "danger" ? "error" : "warning", theme.bold(`${operation.severity === "danger" ? "⚠" : "!"} Protected operation`)), operation.purpose, "", theme.fg("dim", `Risk: ${operation.risk}`), "", theme.fg("dim", `Tool: ${tool}`), preview, "", ...choices.map((choice, index) => index === selected ? theme.fg(index === 3 ? "error" : "accent", `› ${choice}`) : `  ${choice}`), "", theme.fg("dim", "↑/↓ select  |  Enter confirm  |  Esc deny")].join("\n"));
+			content.setText([
+				theme.fg(isDanger ? "error" : "warning", theme.bold(`${isDanger ? "⚠" : "!"} Protected operation`)),
+				operation.purpose,
+				"",
+				theme.fg("dim", `Risk: ${operation.risk}`),
+				"",
+				theme.fg("dim", `Tool: ${tool}`),
+				preview,
+				"",
+				...choices.map((choice, index) =>
+					index === selected
+						? theme.fg(index === 3 ? "error" : "accent", `› ${choice}`)
+						: `  ${choice}`
+				),
+				"",
+				theme.fg("dim", "↑/↓ select  |  Enter confirm  |  Esc deny"),
+			].join("\n"));
 		};
 		redraw();
 		return {
