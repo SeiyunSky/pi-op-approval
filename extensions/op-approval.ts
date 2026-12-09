@@ -1,13 +1,13 @@
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { type ExtensionAPI, type ExtensionContext, type ToolCallEvent } from "@earendil-works/pi-coding-agent";
-import { Container, Text } from "@earendil-works/pi-tui";
+import { truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 const HOME = process.env.USERPROFILE || process.env.HOME || ".";
 const AUDIT_FILE = join(HOME, ".pi", "agent", "destructive-operation-guard.jsonl");
 const SAFE_TOOLS = new Set(["read", "grep", "find", "ls", "update_plan", "pi_choices"]);
-const PREVIEW_LIMIT = 1200;
-const DETAIL_PAGE_SIZE = 18;
+const PREVIEW_MAX_LINES = 3;
+const DETAIL_PAGE_SIZE = 12;
 
 type Operation = {
 	id: string;
@@ -94,59 +94,64 @@ function audit(operation: Operation, tool: string, approval: AuditApproval): voi
 	} catch { /* Audit failures must not prevent the approval decision. */ }
 }
 
+function previewLines(display: string, contentWidth: number): string[] {
+	const raw = display.split(/\r?\n/).map((line) => line.replace(/\t/g, "   ").trimEnd()).filter((line) => line.length > 0);
+	const shown = raw.slice(0, PREVIEW_MAX_LINES).map((line) => `  ${truncateToWidth(line, Math.max(10, contentWidth - 2), "…")}`);
+	const truncatedLine = raw.slice(0, PREVIEW_MAX_LINES).some((line) => line.length > Math.max(10, contentWidth - 2));
+	if (raw.length > PREVIEW_MAX_LINES || truncatedLine) {
+		shown.push(`  … (${raw.length} lines total — select "View full command" to inspect)`);
+	}
+	return shown;
+}
+
 async function confirmOperation(ctx: ExtensionContext, operation: Operation, tool: string): Promise<Approval> {
-	const preview = operation.display.length > PREVIEW_LIMIT ? `${operation.display.slice(0, PREVIEW_LIMIT)}\n… ${operation.display.length - PREVIEW_LIMIT} characters omitted.` : operation.display;
 	return ctx.ui.custom<Approval>((tui, theme, _kb, done) => {
 		let viewDetails = false;
 		let selected = operation.severity === "danger" ? 3 : 1;
 		let page = 0;
-		const container = new Container();
-		const content = new Text("", 1, 0);
-		container.addChild(content);
-		const redraw = () => {
-			if (viewDetails) {
-				const lines = operation.display.split("\n");
-				const totalPages = Math.max(1, Math.ceil(lines.length / DETAIL_PAGE_SIZE));
-				page = Math.max(0, Math.min(page, totalPages - 1));
-				content.setText([
-					theme.fg("accent", theme.bold("Protected operation — full command")),
-					"",
-					...lines.slice(page * DETAIL_PAGE_SIZE, (page + 1) * DETAIL_PAGE_SIZE),
-					"",
-					theme.fg("dim", `Page ${page + 1}/${totalPages}  |  ↑/↓ scroll  |  ←/→/Esc return`),
-				].join("\n"));
-				return;
-			}
-			const isDanger = operation.severity === "danger";
-			const choices = ["View full command", "Allow once", `Always allow ${operation.id} this session`, "Deny"];
-			content.setText([
-				theme.fg(isDanger ? "error" : "warning", theme.bold(`${isDanger ? "⚠" : "!"} Protected operation`)),
-				operation.purpose,
-				"",
-				theme.fg("dim", `Risk: ${operation.risk}`),
-				"",
-				theme.fg("dim", `Tool: ${tool}`),
-				preview,
-				"",
-				...choices.map((choice, index) =>
-					index === selected
-						? theme.fg(index === 3 ? "error" : "accent", `› ${choice}`)
-						: `  ${choice}`
-				),
-				"",
-				theme.fg("dim", "↑/↓ select  |  Enter confirm  |  Esc deny"),
-			].join("\n"));
-		};
-		redraw();
+
 		return {
-			render: (width) => container.render(width),
-			invalidate: () => container.invalidate(),
+			render: (width: number) => {
+				const contentWidth = Math.max(20, width - 2);
+				const pad = (line: string) => ` ${truncateToWidth(line, contentWidth, "…")}`;
+
+				if (viewDetails) {
+					const wrapped = wrapTextWithAnsi(operation.display.replace(/\t/g, "   "), contentWidth);
+					const totalPages = Math.max(1, Math.ceil(wrapped.length / DETAIL_PAGE_SIZE));
+					page = Math.max(0, Math.min(page, totalPages - 1));
+					return [
+						pad(theme.fg("accent", theme.bold("Protected operation — full command"))),
+						"",
+						...wrapped.slice(page * DETAIL_PAGE_SIZE, (page + 1) * DETAIL_PAGE_SIZE).map((line) => ` ${line}`),
+						"",
+						pad(theme.fg("dim", `Page ${page + 1}/${totalPages}  |  ↑/↓ scroll  |  ←/→/Esc return`)),
+					];
+				}
+
+				const isDanger = operation.severity === "danger";
+				const choices = ["View full command", "Allow once", `Always allow ${operation.id} this session`, "Deny"];
+				const preview = previewLines(operation.display, contentWidth).map((line) => pad(theme.fg("dim", line)));
+				return [
+					pad(theme.fg(isDanger ? "error" : "warning", theme.bold(`${isDanger ? "⚠" : "!"} Protected operation`))),
+					pad(operation.purpose),
+					pad(theme.fg("dim", `Risk: ${operation.risk}`)),
+					pad(theme.fg("dim", `Tool: ${tool}`)),
+					...preview,
+					"",
+					...choices.map((choice, index) =>
+						pad(index === selected ? theme.fg(index === 3 ? "error" : "accent", `› ${choice}`) : `  ${choice}`)
+					),
+					"",
+					pad(theme.fg("dim", "↑/↓ select  |  Enter confirm  |  Esc deny")),
+				];
+			},
+			invalidate: () => {},
 			handleInput: (data) => {
 				if (viewDetails) {
 					if (data === "\x1b" || data === "\x1b[D" || data === "\x1b[C") viewDetails = false;
 					else if (data === "\x1b[A" || data === "k") page--;
 					else if (data === "\x1b[B" || data === "j") page++;
-					redraw(); tui.requestRender(); return;
+					tui.requestRender(); return;
 				}
 				if (data === "\x1b") { done("deny"); return; }
 				if (data === "\x1b[A" || data === "k") selected = (selected + 3) % 4;
@@ -155,7 +160,7 @@ async function confirmOperation(ctx: ExtensionContext, operation: Operation, too
 					if (selected === 0) viewDetails = true;
 					else done(selected === 1 ? "once" : selected === 2 ? "session" : "deny");
 				}
-				redraw(); tui.requestRender();
+				tui.requestRender();
 			},
 		};
 	});
