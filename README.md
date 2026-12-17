@@ -30,7 +30,8 @@ If you deny, the command **does not execute**. The agent receives a clear block 
 | Docker delete | `docker rm`, `docker volume prune`, `docker image rm`, `docker system prune` |
 | Process terminate | `kill`, `taskkill`, `pkill`, `killall`, `Stop-Process` |
 | Service stop / delete | `systemctl stop/disable`, `sc stop/delete`, `net stop`, `pm2 stop/delete` |
-| Git destructive | `git reset --hard`, `git clean -fd`, `git restore`, `git branch -D` |
+| Git destructive | `git reset --hard`, `git clean -fd`, `git restore`, `git branch -D`, `git push --force`, `git stash drop/clear` |
+| Remote script exec | `curl ... \| sh`, `wget ... \| bash`, `irm ... \| iex` |
 | Database destructive | `DROP TABLE/DATABASE`, `TRUNCATE`, `DELETE FROM` |
 | Orchestrator delete | `kubectl delete`, `helm uninstall`, `terraform destroy` |
 | Uninstall | `npm uninstall`, `pip uninstall`, `winget uninstall`, `choco uninstall` |
@@ -41,6 +42,10 @@ If you deny, the command **does not execute**. The agent receives a clear block 
 
 - Commands you type manually with `!` or `!!` in Pi — those are your explicit actions.
 - Operations initiated outside Pi (external terminals, other programs).
+
+## Session approvals
+
+Choosing **Always allow \<operation\> this session** skips repeated prompts for that category until the session restarts. Use `/op-approval` to inspect or clear active session approvals (or `/op-approval reset` to clear immediately).
 
 ## Audit log
 
@@ -53,7 +58,7 @@ Every approval decision (allow or deny) is appended to:
 Format:
 
 ```json
-{"timestamp":"2025-09-17T10:23:45.000Z","operation":"file-delete","tool":"bash","approved":false}
+{"timestamp":"2025-09-17T10:23:45.000Z","operation":"file-delete","tool":"bash","approval":"deny","approved":false,"summary":"rm -rf /var/tmp/cache"}
 ```
 
 ## Installation
